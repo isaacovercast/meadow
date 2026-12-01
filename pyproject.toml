@@ -35,6 +35,7 @@ dependencies = [
   "folium",
   "pykrige",
   "networkx",
+  "tabulate",
 ]
 
 [project.optional-dependencies]

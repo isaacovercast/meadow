@@ -365,8 +365,8 @@ def build_species_graphs(
                 print(f"Mesh spacing (km) = {mesh_spacing_km}")
 
             if buffer_km is None:
-                # Set buffer to 4x mesh spacing by default as a rough guide
-                buffer_km = mesh_spacing_km * 4
+                # Set buffer == mesh_spacing as a safe default
+                buffer_km = mesh_spacing_km
 
             if mesh_builder == "geodesic":
                 graph_fn = build_geodesic_mesh_graph
@@ -840,7 +840,7 @@ def train_model(
             if patience and epochs_since_improve >= patience:
                 if log_every:
                     print(
-                        f"early stop at epoch {epoch} val {val_loss:.6f} best {best_val:.6f}"
+                        f"early stop at epoch {epoch};  hold-out error {val_loss:.6f};  best model error {best_val:.6f}"
                     )
                 break
 
@@ -850,10 +850,10 @@ def train_model(
         if log_every and epoch % log_every == 0:
             if has_val:
                 print(
-                    f"epoch {epoch:4d} loss {total_loss.item():.6f} val {val_loss:.6f}"
+                    f"epoch {epoch:4d};  training error {total_loss.item():.6f};  hold-out error {val_loss:.6f}"
                 )
             else:
-                print(f"epoch {epoch:4d} loss {total_loss.item():.6f}")
+                print(f"epoch {epoch:4d};  training error {total_loss.item():.6f}")
 
     if restore_best and best_state is not None:
         model.load_state_dict(best_state)

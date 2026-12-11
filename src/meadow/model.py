@@ -93,8 +93,19 @@ class MultiSpeciesResistanceModel(nn.Module):
         species = self.species[species_idx](edge_feat).squeeze(-1)
         return shared, species
 
-    def edge_resistance(self, species_idx: int, edge_feat: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def edge_resistance(
+        self,
+        species_idx: int,
+        edge_feat: torch.Tensor,
+        edge_support_weight: torch.Tensor | None = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Convert edge logits into positive resistances for one species.
+
+        When `edge_support_weight` is provided, edge logits are shrunk toward
+        the support-weighted baseline logit of observed/supported edges rather
+        than attenuating conductance toward zero. This keeps distant,
+        unsupported edges near neutral resistance instead of turning them into
+        artificial barriers.
 
         Parameters
         ----------
@@ -102,6 +113,8 @@ class MultiSpeciesResistanceModel(nn.Module):
             Index of species head to apply.
         edge_feat : torch.Tensor
             `E x F` edge-feature tensor.
+        edge_support_weight : torch.Tensor | None, optional
+            Optional length-`E` support weights in `[0, 1]`.
 
         Returns
         -------
@@ -109,7 +122,15 @@ class MultiSpeciesResistanceModel(nn.Module):
             Edge resistances, shared logits, and species logits.
         """
         shared, species = self.edge_logits(species_idx, edge_feat)
-        resistance = torch.nn.functional.softplus(shared + species) + 1e-4
+        combined = shared + species
+        if edge_support_weight is not None:
+            w = edge_support_weight.to(
+                device=edge_feat.device,
+                dtype=edge_feat.dtype,
+            ).clamp(0.0, 1.0)
+            baseline = (w * combined.detach()).sum() / w.sum().clamp_min(1e-8)
+            combined = w * combined + (1.0 - w) * baseline
+        resistance = torch.nn.functional.softplus(combined) + 1e-4
         return resistance, shared, species
 
     def resistance_matrix(
@@ -133,20 +154,20 @@ class MultiSpeciesResistanceModel(nn.Module):
         num_nodes : int
             Number of graph nodes.
         edge_support_weight : torch.Tensor | None, optional
-            Optional length-`E` attenuation factor applied to edge conductance.
+            Optional length-`E` support weights in `[0, 1]` used to shrink
+            unsupported edge logits toward the supported baseline.
 
         Returns
         -------
         Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
             Effective-resistance matrix `R` (`N x N`), shared logits, and species logits.
         """
-        resistance, shared, species = self.edge_resistance(species_idx, edge_feat)
+        resistance, shared, species = self.edge_resistance(
+            species_idx,
+            edge_feat,
+            edge_support_weight=edge_support_weight,
+        )
         conductance = 1.0 / resistance
-        if edge_support_weight is not None:
-            conductance = conductance * edge_support_weight.to(
-                device=edge_feat.device,
-                dtype=edge_feat.dtype,
-            )
 
         i = edge_index[:, 0]
         j = edge_index[:, 1]

@@ -412,7 +412,14 @@ def build_graph_cv_folds(
         raise ValueError("Cross-validation partition collapsed to fewer than two usable folds.")
     supported_folds = sum(summary.num_supported_species > 0 for summary in summaries)
     if supported_folds < 2:
-        raise ValueError("Need at least two folds with usable validation support.")
+        raise ValueError(
+            f"Need at least two folds with usable validation support "
+            f"(got {supported_folds} of {len(summaries)} folds with "
+            f"min_train_pairs={min_train_pairs}, min_val_pairs={min_val_pairs}, "
+            f"min_train_nodes={min_train_nodes}, min_val_nodes={min_val_nodes}). "
+            f"Try reducing n_folds, lowering min_train_pairs/min_val_pairs/min_val_nodes, "
+            f"or using a finer mesh_spacing_km so samples map to more distinct nodes."
+        )
 
     return fold_ids, summaries
 
@@ -599,7 +606,14 @@ def choose_edge_smoothing_cv(
         if any(graph.val_pair_i is not None for graph in graphs):
             folds.append((summary.fold_id, graphs))
     if len(folds) < 2:
-        raise ValueError("Need at least two folds with usable validation species.")
+        raise ValueError(
+            f"Need at least two folds with usable validation species "
+            f"(got {len(folds)} of {len(summaries)} folds with "
+            f"min_train_pairs={min_train_pairs}, min_val_pairs={min_val_pairs}, "
+            f"min_train_nodes={min_train_nodes}, min_val_nodes={min_val_nodes}). "
+            f"Try reducing n_folds, lowering min_train_pairs/min_val_pairs/min_val_nodes, "
+            f"or using a finer mesh_spacing_km so samples map to more distinct nodes."
+        )
 
     output = None if outdir is None else Path(outdir).expanduser()
     final_graphs = []

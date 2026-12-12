@@ -139,7 +139,7 @@ def load_species(
                 genos = genos[:, ~np.all(genos == 9, axis=0)]
 
                 # Impute missing values
-                imp = SimpleImputer(missing_values=9, strategy="most_frequent")
+                imp = SimpleImputer(missing_values=9, strategy="mean")
                 genos = imp.fit_transform(genos)
 
                 # Reorder to match name order in the coords file

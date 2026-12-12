@@ -42,6 +42,9 @@ def load_species(
     species_names: Iterable[str] | None = None,
     mmap_mode: str | None = None,
     verbose: bool = False,
+    impute_strategy: str = "mean",
+    max_sample_missing: float | None = None,
+    max_snp_missing: float | None = None,
 ) -> List[SpeciesData]:
     """Load FEEMS-style species as sample-level records.
 
@@ -59,6 +62,17 @@ def load_species(
         Species to load. If `None`, all valid species in `root` are used.
     mmap_mode : str | None, optional
         Memory-mapping mode for genotype array loading.
+    verbose : bool, optional
+        If `True`, print sample, site, and missingness summaries.
+    impute_strategy : str, optional
+        Strategy for filling missing genotypes (`"mean"`, `"most_frequent"`,
+        `"median"`, or `"none"` to preserve `np.nan`). Default is `"mean"`.
+    max_sample_missing : float | None, optional
+        If set (in `[0, 1]`), drop samples whose missing-genotype fraction
+        exceeds this threshold (applied before SNP filtering and imputation).
+    max_snp_missing : float | None, optional
+        If set (in `[0, 1]`), drop SNPs whose missing-genotype fraction across
+        retained samples exceeds this threshold (applied before imputation).
 
     Returns
     -------
@@ -106,8 +120,8 @@ def load_species(
             # Retain sample names in coords file order
             sample_names = list(coords_df.index)
 
-        if verbose: print(f"    nsamples: {len(sample_coords)}")
-        if verbose: print(f"    nsites: {np.unique(sample_coords, axis=0).shape[0]}")
+        if verbose: print(f"    nsamples: {len(sample_coords)}\t"
+                          f"    nsites: {np.unique(sample_coords, axis=0).shape[0]}")
 
         # Force the user to choose orientation of georeference data
         if coords_order not in ["latlon", "lonlat"]:
@@ -117,35 +131,55 @@ def load_species(
             sample_coords = sample_coords[:, [1, 0]].astype(np.float64)
 
         geno_path = root / f"{name}_genos.npy"
-        if not geno_path.exists():
+        miss_path = root / f"{name}_missingness.npz"
+        hdf5_path = root / f"{name}.snps.hdf5"
+        vcf_path = root / f"{name}.vcf"
+        has_raw_source = hdf5_path.exists() or vcf_path.exists()
+
+        sample_missing_rate = None
+        snp_missing_rate = None
+        kept_sample_names = sample_names
+
+        # Check whether cached genos.npy matches the requested filter/imputation settings
+        cache_valid = geno_path.exists()
+        if cache_valid and has_raw_source:
+            if miss_path.exists():
+                with np.load(miss_path, allow_pickle=False) as mnpz:
+                    cached_imp = str(mnpz["impute_strategy"]) if "impute_strategy" in mnpz else None
+                    cached_max_samp = float(mnpz["max_sample_missing"]) if "max_sample_missing" in mnpz else np.nan
+                    cached_max_snp = float(mnpz["max_snp_missing"]) if "max_snp_missing" in mnpz else np.nan
+                    req_max_samp = np.nan if max_sample_missing is None else float(max_sample_missing)
+                    req_max_snp = np.nan if max_snp_missing is None else float(max_snp_missing)
+                    if (
+                        cached_imp != impute_strategy
+                        or not np.isclose(cached_max_samp, req_max_samp, equal_nan=True)
+                        or not np.isclose(cached_max_snp, req_max_snp, equal_nan=True)
+                    ):
+                        cache_valid = False
+            elif max_sample_missing is not None or max_snp_missing is not None or impute_strategy != "mean":
+                cache_valid = False
+
+        if not cache_valid:
             # If hdf5 exists, don't re-run vcf2hdf5 conversion
-            hdf5_path = root / f"{name}.snps.hdf5"
             if not hdf5_path.exists():
                 # Try loading and converting a vcf file
-                vcf_path = root / f"{name}.vcf"
                 if not vcf_path.exists():
                     raise FileNotFoundError(f"No genos or vcf found: {geno_path} / {vcf_path}")
                 print(f"Converting vcf to hdf5 for - {name}")
                 v2h = VCFtoHDF5(str(vcf_path), vcf_path.stem)
                 v2h.run(force=True)
-                hdf5_path = f"analysis-vcf2hdf5/{vcf_path.stem}.snps.hdf5"
+                hdf5_path = Path(f"analysis-vcf2hdf5/{vcf_path.stem}.snps.hdf5")
 
             # Pull the snps out of the hdf5 and write to a np array
             with h5py.File(hdf5_path) as io5:
                 genos = io5["genos"][:].sum(axis=2).T
                 genos[genos == 18] = 9
-                # import pdb; pdb.set_trace()
-                # Remove any SNPs with no data
-                genos = genos[:, ~np.all(genos == 9, axis=0)]
-
-                # Impute missing values
-                imp = SimpleImputer(missing_values=9, strategy="mean")
-                genos = imp.fit_transform(genos)
 
                 # Reorder to match name order in the coords file
-                idx_map = {name: i for i, name in enumerate(sample_names)}
-                # Get genos row indices in target order
-                hnames = io5["snps"].attrs["names"]
+                hnames = [
+                    n.decode("utf-8") if isinstance(n, (bytes, np.bytes_)) else str(n)
+                    for n in io5["snps"].attrs["names"]
+                ]
 
                 # Verify hnames and sample_names agree
                 missing_coords = sorted(set(hnames) - set(sample_names))
@@ -159,11 +193,88 @@ def load_species(
                         "\nMake the coords file and VCF use the same sample IDs, or filter both to their intersection."
                     )
 
-                reorder_idx = [idx_map[name] for name in hnames]
-                # Reorder genos array
+                h_idx_map = {sname: i for i, sname in enumerate(hnames)}
+                reorder_idx = [h_idx_map[sname] for sname in sample_names]
                 genos = genos[reorder_idx]
 
+                # 1. Remove any SNPs with 100% missing data
+                n_snps_raw = genos.shape[1]
+                all_missing_snps = np.all(genos == 9, axis=0)
+                genos = genos[:, ~all_missing_snps]
+
+                # 2. Compute per-sample missingness and optionally filter samples
+                sample_missing_rate = (genos == 9).mean(axis=1).astype(np.float32)
+                dropped_samples = []
+                if max_sample_missing is not None:
+                    keep_samples = sample_missing_rate <= max_sample_missing
+                    dropped_samples = [
+                        (sname, float(rate))
+                        for sname, rate, keep in zip(sample_names, sample_missing_rate, keep_samples)
+                        if not keep
+                    ]
+                    if int(np.count_nonzero(keep_samples)) < 2:
+                        raise ValueError(
+                            f"Species '{name}': max_sample_missing={max_sample_missing} left "
+                            f"fewer than 2 samples ({int(np.count_nonzero(keep_samples))}/{len(sample_names)})."
+                        )
+                    genos = genos[keep_samples]
+                    sample_coords = sample_coords[keep_samples]
+                    kept_sample_names = [s for s, k in zip(sample_names, keep_samples) if k]
+                    sample_missing_rate = sample_missing_rate[keep_samples]
+
+                # 3. Compute per-SNP missingness on retained samples and optionally filter SNPs
+                snp_missing_rate = (genos == 9).mean(axis=0).astype(np.float32)
+                keep_snps = snp_missing_rate < 1.0
+                if max_snp_missing is not None:
+                    keep_snps = keep_snps & (snp_missing_rate <= max_snp_missing)
+                if int(np.count_nonzero(keep_snps)) == 0:
+                    raise ValueError(
+                        f"Species '{name}': max_snp_missing={max_snp_missing} left 0 SNPs."
+                    )
+                genos = genos[:, keep_snps]
+                snp_missing_rate = snp_missing_rate[keep_snps]
+                # Recompute per-sample missingness on retained SNPs
+                sample_missing_rate = (genos == 9).mean(axis=1).astype(np.float32)
+
+                # 4. Impute missing values
+                genos = genos.astype(np.float32)
+                if impute_strategy == "none":
+                    genos[genos == 9] = np.nan
+                else:
+                    imp = SimpleImputer(missing_values=9, strategy=impute_strategy)
+                    genos = imp.fit_transform(genos).astype(np.float32)
+
                 np.save(f"{geno_path}", genos)
+                np.savez(
+                    miss_path,
+                    sample_names=np.asarray(kept_sample_names, dtype=str),
+                    sample_missing_rate=sample_missing_rate,
+                    snp_missing_rate=snp_missing_rate,
+                    impute_strategy=np.asarray(impute_strategy),
+                    max_sample_missing=np.asarray(
+                        np.nan if max_sample_missing is None else float(max_sample_missing)
+                    ),
+                    max_snp_missing=np.asarray(
+                        np.nan if max_snp_missing is None else float(max_snp_missing)
+                    ),
+                )
+
+                if verbose and dropped_samples:
+                    print(
+                        f"    dropped {len(dropped_samples)} sample(s) > {max_sample_missing:.0%} missing: "
+                        + ", ".join(f"{s} ({r:.1%})" for s, r in dropped_samples)
+                    )
+                if verbose:
+                    print(f"    snps: {genos.shape[1]}/{n_snps_raw} kept (impute={impute_strategy})")
+        elif miss_path.exists():
+            with np.load(miss_path, allow_pickle=False) as mnpz:
+                sample_missing_rate = mnpz["sample_missing_rate"]
+                snp_missing_rate = mnpz["snp_missing_rate"]
+                if "sample_names" in mnpz:
+                    kept_sample_names = [str(s) for s in mnpz["sample_names"]]
+                    if sample_names is not None and kept_sample_names != sample_names:
+                        c_idx_map = {sname: i for i, sname in enumerate(sample_names)}
+                        sample_coords = sample_coords[[c_idx_map[s] for s in kept_sample_names]]
 
         genotypes = np.load(geno_path, mmap_mode=mmap_mode)
         if genotypes.shape[0] != sample_coords.shape[0]:
@@ -172,11 +283,23 @@ def load_species(
                 f"{genotypes.shape[0]} genotypes vs {sample_coords.shape[0]} coords"
             )
 
+        if verbose and sample_missing_rate is not None and snp_missing_rate is not None:
+            q = np.quantile(snp_missing_rate, [0.0, 0.25, 0.5, 0.75, 0.9, 1.0])
+            print(
+                f"    missingness: overall={sample_missing_rate.mean():.1%}\n"
+                f"\t\t sample min/med/max={sample_missing_rate.min():.1%}/"
+                f"{np.median(sample_missing_rate):.1%}/{sample_missing_rate.max():.1%}\n"
+                f"\t\t snp q0/25/50/75/90/100={q[0]:.1%}/{q[1]:.1%}/{q[2]:.1%}/{q[3]:.1%}/{q[4]:.1%}/{q[5]:.1%}"
+            )
+
         species_list.append(
             SpeciesData(
                 name=name,
                 genotypes=genotypes,
                 sample_coords=sample_coords,
+                sample_names=kept_sample_names,
+                sample_missing_rate=sample_missing_rate,
+                snp_missing_rate=snp_missing_rate,
             )
         )
 

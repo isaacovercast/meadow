@@ -310,17 +310,18 @@ def build_species_graphs(
                 _, sample_sites = tree.query(sp.sample_coords, k=1)
                 sample_sites = sample_sites.astype(np.int64)
 
-                site_genos, site_counts = aggregate_site_genotypes(
-                    sp.genotypes,
-                    sample_sites,
-                    num_sites=node_coords.shape[0],
-                    allow_empty=True,
-                )
-                valid = np.where(site_counts > 0)[0]
+                valid, compact_sites = np.unique(sample_sites, return_inverse=True)
                 if valid.size < 2:
                     raise ValueError(f"Species '{sp.name}' has <2 occupied graph nodes.")
 
-                dist = pairwise_site_distance(site_genos[valid])
+                site_genos, _ = aggregate_site_genotypes(
+                    sp.genotypes,
+                    compact_sites,
+                    num_sites=valid.size,
+                    allow_empty=False,
+                )
+
+                dist = pairwise_site_distance(site_genos)
                 pair_i, pair_j = np.triu_indices(dist.shape[0], k=1)
                 pair_dist = dist[pair_i, pair_j]
                 pair_i = valid[pair_i]
@@ -422,17 +423,18 @@ def build_species_graphs(
                 _, sample_sites = tree.query(sp.sample_coords, k=1)
                 sample_sites = sample_sites.astype(np.int64)
 
-                site_genos, site_counts = aggregate_site_genotypes(
-                    sp.genotypes,
-                    sample_sites,
-                    num_sites=mesh_coords.shape[0],
-                    allow_empty=True,
-                )
-                valid = np.where(site_counts > 0)[0]
+                valid, compact_sites = np.unique(sample_sites, return_inverse=True)
                 if valid.size < 2:
                     raise ValueError(f"Species '{sp.name}' has <2 occupied mesh nodes.")
 
-                dist = pairwise_site_distance(site_genos[valid])
+                site_genos, _ = aggregate_site_genotypes(
+                    sp.genotypes,
+                    compact_sites,
+                    num_sites=valid.size,
+                    allow_empty=False,
+                )
+
+                dist = pairwise_site_distance(site_genos)
                 pair_i, pair_j = np.triu_indices(dist.shape[0], k=1)
                 pair_dist = dist[pair_i, pair_j]
                 pair_i = valid[pair_i]

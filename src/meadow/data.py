@@ -75,10 +75,10 @@ def aggregate_site_genotypes(
     if np.any(site_counts == 0) and not allow_empty:
         raise ValueError("Some sites have zero samples; check sample_sites mapping.")
 
-    site_genotypes = np.divide(
+    np.divide(
         site_genotypes,
         site_counts[:, None],
-        out=np.zeros_like(site_genotypes),
+        out=site_genotypes,
         where=site_counts[:, None] > 0,
     )
     return site_genotypes, site_counts

@@ -943,6 +943,8 @@ def plot_shared_resistance(
     if rasterize and show_support_decay:
         raise ValueError("show_support_decay is only supported when rasterize=False.")
 
+    all_sample_coords = np.vstack([s.sample_coords for s in species_list])
+
     if not rasterize:
         return plot_species_resistance(
             g.node_coords,
@@ -958,7 +960,7 @@ def plot_shared_resistance(
             show_sites=show_sites,
             show_support_decay=show_support_decay,
             edge_support_weight=edge_support,
-            sample_coords=sp.sample_coords,
+            sample_coords=all_sample_coords,
             alpha=alpha,
             figsize=figsize,
             outfile=outfile,
@@ -1096,16 +1098,16 @@ def plot_shared_resistance(
 
     if show_sites:
         if coord_order == "latlon":
-            y_s = sp.sample_coords[:, 0]
-            x_s = sp.sample_coords[:, 1]
+            y_s = all_sample_coords[:, 0]
+            x_s = all_sample_coords[:, 1]
         else:
-            x_s = sp.sample_coords[:, 0]
-            y_s = sp.sample_coords[:, 1]
+            x_s = all_sample_coords[:, 0]
+            y_s = all_sample_coords[:, 1]
         if basemap is not None and basemap is not False:
             from meadow.graph import project_coords
 
             coords_s = project_coords(
-                sp.sample_coords,
+                all_sample_coords,
                 coord_order=coord_order,
                 coords_crs=coords_crs,
                 target_crs=basemap_crs,

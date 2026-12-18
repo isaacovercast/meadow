@@ -18,6 +18,27 @@ Fields:
 - `edge_support_weight`: optional per-edge attenuation weight derived from distance to occupied nodes.
 - `val_pair_i`, `val_pair_j`, `val_pair_dist`: optional validation targets.
 
+## `SpeciesGraph.export_gml(path)`
+Exports the shared graph scaffold for reuse in another notebook. Nodes retain their stored order and are written with `lat` and `lon` attributes; all undirected connections are included. Returns the output `Path`. The parent directory must exist; an existing file is overwritten.
+
+```python
+# In the notebook that created the graph:
+graph_path = graphs[0].export_gml("/path/to/eastern_snakes.gml")
+
+# In the receiving notebook, using the same path:
+graphs, stats = build_species_graphs(
+    sp_list,
+    input_graph="/path/to/eastern_snakes.gml",
+    mask_coastline=None,
+    raster_paths=raster_paths,
+    include_coord_midpoint=True,
+)
+```
+
+Use `mask_coastline=None` to retain the already-masked exported scaffold. Sample assignments, genetic distances, environmental edge features, and support weights are rebuilt from the receiving notebook's inputs. Match raster ordering and feature options when those should remain comparable.
+
+GML preserves node locations and connections, but the reloaded edge rows may have a different order. Match saved per-edge results by endpoint IDs rather than row number. This is a scaffold export, not a model or species-data checkpoint.
+
 ## `SpeciesGraph.plot(edge_feature_idx=None, ...)`
 Plots graph edges and sample locations, with optional edge coloring by a selected `edge_features` column index. Styling matches the resistance plots: padded map bounds, equal geographic aspect, narrow colorbars, and no axis titles or coordinate ticks. New figures use constrained layout.
 

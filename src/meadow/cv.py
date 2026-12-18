@@ -578,7 +578,7 @@ def choose_edge_smoothing_cv(
     patience: int = 100,
     min_delta: float = 1e-6,
     restore_best: bool = True,
-    seed: int = 0,
+    seed: int | None = None,
     show_progress: bool = True,
     outdir: str | Path | None = "edge_smoothing_cv",
 ) -> pd.DataFrame:
@@ -656,6 +656,9 @@ def choose_edge_smoothing_cv(
         for folder in ("shared", "multi"):
             (output / folder).mkdir(parents=True, exist_ok=True)
         final_graphs = full_graphs
+
+    if seed is None:
+        seed = int(np.random.default_rng().integers(0, 2**31))
 
     training = dict(hidden_dim=hidden_dim, lr=lr, epochs=epochs, l2_shared=l2_shared,
                     l2_species=l2_species, log_every=log_every, val_fraction=0.,

@@ -71,6 +71,7 @@ Parameters:
 - `map_padding`: minimum fraction of each coordinate span added per side (default `0.1`); bounds also expand to fit the panel without stretching geography. Sample coordinates contribute to the bounds even when hidden.
 - `extent`: optional explicit `(xmin, xmax, ymin, ymax)` limits in plotting coordinates, overriding padding.
 - `show_colorbar`: show the static colorbar (default `True`).
+- `norm`: optional Matplotlib color normalization.
 - `show_ticks`: show coordinate ticks and labels (default `True` for this single-species helper).
 
 Returns:
@@ -92,6 +93,7 @@ Parameters:
 - `overlay`: if `True`, aggregate species into one edge map.
 - `overlay_stat`: aggregation statistic (`"mean"` or `"std"`).
 - `combine_with_shared`: if `True`, plot the full combined species resistance; if `False`, plot only the species-specific component.
+- `resistance_scale`: `"raw"` (default) or `"log2_median"` to display `log2(resistance / median)` using each species' median across all edges. Requires `combine_with_shared=True`. Zero means the median, +1 twice the median, and −1 half the median. Static colors are centered on zero; interactive maps use the same symmetric limits unless overridden. Each panel scales to its own maximum absolute value, so consult its colorbar when comparing magnitudes. Returned `edge_value` columns contain the displayed values; the fitted model is unchanged. In overlay mode, normalization happens before the mean or standard deviation across species is calculated.
 - `show_sites`: overlay point coordinates.
 - `sample_coords_list`: optional per-species point coordinate overrides.
 - `ncols`: subplot columns when `overlay=False`.
@@ -107,6 +109,7 @@ Facets use constrained layout and narrow colorbars. Facets and overlays hide axi
 axes, gdfs = plot_multi_edge_resistance(
     species_list, graphs, model,
     show_sites=True,
+    resistance_scale="log2_median",  # omit for raw resistance
     show_colorbar=False,
     alpha=0.8,
     linewidth=0.8,
@@ -127,6 +130,7 @@ Parameters:
 
 - `species_list`, `graphs`, `model`: required plotting inputs.
 - `graph_index`: graph/species index used for geometry.
+- `resistance_scale`: `"raw"` (default) or `"log2_median"` to display `log2(resistance / median)` using the median shared resistance across all edges in the selected graph. Colors are centered on zero: +1 means twice the median, −1 half the median. Applies to edge and raster plots, including interactive maps. Raster plots interpolate the transformed edge values; returned edge values or surface grids use the selected scale. The fitted model is unchanged.
 - `cmap`, `basemap`, `basemap_crs`, `coord_order`, `coords_crs`: spatial rendering controls.
 - `explore`, `explore_kwargs`: interactive map controls.
 - `rasterize`: if `True`, interpolate to a raster surface.
@@ -139,6 +143,13 @@ Parameters:
 - `show_sites`: overlay site points.
 - `alpha`: edge opacity (default `0.8`).
 - `linewidth`, `map_padding`: edge width and map padding when `rasterize=False`, matching the species and multi-species plots.
+
+```python
+ax, gdf = plot_shared_resistance(
+    species_list, graphs, model,
+    resistance_scale="log2_median",
+)
+```
 
 Returns:
 

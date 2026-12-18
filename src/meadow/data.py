@@ -18,11 +18,20 @@ class SpeciesData:
         `N x M` sample-by-marker genotype matrix.
     sample_coords : np.ndarray
         `N x 2` sample coordinates in `lat, lon` order.
+    sample_names : list[str] | None, optional
+        Length-`N` sample identifiers aligned with `genotypes` and `sample_coords`.
+    sample_missing_rate : np.ndarray | None, optional
+        Length-`N` fraction of missing genotypes per sample (computed before imputation).
+    snp_missing_rate : np.ndarray | None, optional
+        Length-`M` fraction of missing genotypes per retained SNP (computed before imputation).
     """
 
     name: str
     genotypes: np.ndarray
     sample_coords: np.ndarray
+    sample_names: list[str] | None = None
+    sample_missing_rate: np.ndarray | None = None
+    snp_missing_rate: np.ndarray | None = None
 
 
 def aggregate_site_genotypes(
@@ -66,10 +75,10 @@ def aggregate_site_genotypes(
     if np.any(site_counts == 0) and not allow_empty:
         raise ValueError("Some sites have zero samples; check sample_sites mapping.")
 
-    site_genotypes = np.divide(
+    np.divide(
         site_genotypes,
         site_counts[:, None],
-        out=np.zeros_like(site_genotypes),
+        out=site_genotypes,
         where=site_counts[:, None] > 0,
     )
     return site_genotypes, site_counts

@@ -310,17 +310,18 @@ def build_species_graphs(
                 _, sample_sites = tree.query(sp.sample_coords, k=1)
                 sample_sites = sample_sites.astype(np.int64)
 
-                site_genos, site_counts = aggregate_site_genotypes(
-                    sp.genotypes,
-                    sample_sites,
-                    num_sites=node_coords.shape[0],
-                    allow_empty=True,
-                )
-                valid = np.where(site_counts > 0)[0]
+                valid, compact_sites = np.unique(sample_sites, return_inverse=True)
                 if valid.size < 2:
                     raise ValueError(f"Species '{sp.name}' has <2 occupied graph nodes.")
 
-                dist = pairwise_site_distance(site_genos[valid])
+                site_genos, _ = aggregate_site_genotypes(
+                    sp.genotypes,
+                    compact_sites,
+                    num_sites=valid.size,
+                    allow_empty=False,
+                )
+
+                dist = pairwise_site_distance(site_genos)
                 pair_i, pair_j = np.triu_indices(dist.shape[0], k=1)
                 pair_dist = dist[pair_i, pair_j]
                 pair_i = valid[pair_i]
@@ -365,8 +366,8 @@ def build_species_graphs(
                 print(f"Mesh spacing (km) = {mesh_spacing_km}")
 
             if buffer_km is None:
-                # Set buffer to 4x mesh spacing by default as a rough guide
-                buffer_km = mesh_spacing_km * 4
+                # Set buffer == mesh_spacing as a safe default
+                buffer_km = mesh_spacing_km
 
             if mesh_builder == "geodesic":
                 graph_fn = build_geodesic_mesh_graph
@@ -422,17 +423,18 @@ def build_species_graphs(
                 _, sample_sites = tree.query(sp.sample_coords, k=1)
                 sample_sites = sample_sites.astype(np.int64)
 
-                site_genos, site_counts = aggregate_site_genotypes(
-                    sp.genotypes,
-                    sample_sites,
-                    num_sites=mesh_coords.shape[0],
-                    allow_empty=True,
-                )
-                valid = np.where(site_counts > 0)[0]
+                valid, compact_sites = np.unique(sample_sites, return_inverse=True)
                 if valid.size < 2:
                     raise ValueError(f"Species '{sp.name}' has <2 occupied mesh nodes.")
 
-                dist = pairwise_site_distance(site_genos[valid])
+                site_genos, _ = aggregate_site_genotypes(
+                    sp.genotypes,
+                    compact_sites,
+                    num_sites=valid.size,
+                    allow_empty=False,
+                )
+
+                dist = pairwise_site_distance(site_genos)
                 pair_i, pair_j = np.triu_indices(dist.shape[0], k=1)
                 pair_dist = dist[pair_i, pair_j]
                 pair_i = valid[pair_i]
@@ -504,7 +506,7 @@ def split_pairs(
     num_nodes: int,
     val_fraction: float = 0.2,
     strategy: str = "site",
-    seed: int = 0,
+    seed: int | None = None,
     min_val_pairs: int = 50,
     species_name: str | None = None,
     _fallback_species: set[str] | None = None,
@@ -527,8 +529,9 @@ def split_pairs(
         assigned to validation.
     strategy : str, optional
         `"site"` for site holdout, `"pair"` for random pair holdout.
-    seed : int, optional
-        Random seed for split reproducibility.
+    seed : int | None, optional
+        Random seed for split reproducibility. If `None`, a random seed is
+        chosen automatically.
     min_val_pairs : int, optional
         Minimum pairs required in each split before accepting site-based holdout.
     species_name : str | None, optional
@@ -644,6 +647,34 @@ def _initialize_calibration(
             model.alpha[s].copy_(y.mean() - slope * x.mean())
 
 
+def _edge_smoothing_penalty(
+    combined_logits: torch.Tensor,
+    edge_nbr_i: torch.Tensor,
+    edge_nbr_j: torch.Tensor,
+    *,
+    second_order_smoothing: bool = False,
+) -> torch.Tensor:
+    """Compute first-order or second-order/first-order edge smoothing penalty."""
+    first_order = torch.mean((combined_logits[edge_nbr_i] - combined_logits[edge_nbr_j]) ** 2)
+    if not second_order_smoothing:
+        return first_order
+
+    num_edges = combined_logits.shape[0]
+    nbr_sum = torch.zeros(num_edges, dtype=combined_logits.dtype, device=combined_logits.device)
+    nbr_deg = torch.zeros(num_edges, dtype=combined_logits.dtype, device=combined_logits.device)
+    ones = torch.ones(edge_nbr_i.shape[0], dtype=combined_logits.dtype, device=combined_logits.device)
+
+    nbr_sum = nbr_sum.index_add(0, edge_nbr_i, combined_logits[edge_nbr_j])
+    nbr_sum = nbr_sum.index_add(0, edge_nbr_j, combined_logits[edge_nbr_i])
+    nbr_deg = nbr_deg.index_add(0, edge_nbr_i, ones)
+    nbr_deg = nbr_deg.index_add(0, edge_nbr_j, ones)
+
+    has_nbr = nbr_deg > 0
+    nbr_mean = nbr_sum[has_nbr] / nbr_deg[has_nbr]
+    second_order = torch.mean((combined_logits[has_nbr] - nbr_mean) ** 2)
+    return 0.5 * first_order + 0.5 * second_order
+
+
 def train_model(
     species_graphs: List[SpeciesGraph],
     hidden_dim: int = 32,
@@ -652,6 +683,7 @@ def train_model(
     l2_shared: float = 1e-4,
     l2_species: float = 1e-4,
     edge_smoothing: float = 0.0,
+    second_order_smoothing: bool = False,
     log_every: int = 25,
     val_fraction: float = 0.2,
     val_strategy: str = "site",
@@ -659,7 +691,7 @@ def train_model(
     patience: int = 30,
     min_delta: float = 1e-4,
     restore_best: bool = True,
-    seed: int = 0,
+    seed: int | None = None,
     report_validation: bool = True,
     model: MultiSpeciesResistanceModel | None = None,
 ) -> MultiSpeciesResistanceModel:
@@ -668,7 +700,10 @@ def train_model(
     New models start with uniform edge resistances and fit each species' initial
     intercept and nonnegative multiplier to training pairs after the validation
     split. Supplied models retain their weights and calibration. Calibration
-    parameters remain trainable by Adam as usual.
+    parameters remain trainable by Adam as usual. Per-species training and
+    early-stopping validation MSEs are normalized by each species' training
+    `pair_dist` variance (falling back to 1.0 when constant) so all species
+    contribute equally regardless of genetic distance scale.
 
     Parameters
     ----------
@@ -687,6 +722,10 @@ def train_model(
     edge_smoothing : float, optional
         Edge-neighbor smoothing control in `[0, 1]`. Larger values more strongly
         penalize differences between logits on edges that share a node.
+    second_order_smoothing : bool, optional
+        If `True`, replace pure first-order edge smoothing with an 80/20 blend
+        of second-order curvature smoothing (`mean((z_e - mean(z_nbrs)) ** 2)`)
+        and first-order smoothing (`mean((z_i - z_j) ** 2)`) under `edge_smoothing`.
     log_every : int, optional
         Epoch interval for console logging.
     val_fraction : float, optional
@@ -702,8 +741,9 @@ def train_model(
     restore_best : bool, optional
         Whether to restore the best evaluated validation parameters when
         training finishes, including when the epoch limit is reached.
-    seed : int, optional
-        Base random seed used during split creation.
+    seed : int | None, optional
+        Base random seed used during split creation. If `None`, a random seed
+        is chosen automatically.
     report_validation : bool, optional
         Print final per-species validation MSE, the MSE of predicting the
         training-pair mean, and percentage improvement over that baseline.
@@ -742,6 +782,8 @@ def train_model(
             raise ValueError("Supplied model and graphs must have the same edge feature width.")
 
     if not continuing and val_fraction and val_fraction > 0:
+        if seed is None:
+            seed = int(np.random.default_rng().integers(0, 2**31))
         fallback_species = set()
         for s, g in enumerate(species_graphs):
             if g.val_pair_i is None:
@@ -770,6 +812,18 @@ def train_model(
         _initialize_calibration(model, species_graphs)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
 
+    # Normalize each species' training and early-stopping validation MSE by its
+    # training target variance so species with different distance scales
+    # contribute equally to gradients, regularization balance, and early stopping.
+    target_scales = []
+    for g in species_graphs:
+        if g.pair_dist.size > 0:
+            var = float(np.var(g.pair_dist))
+            tol = float(np.finfo(np.float64).eps) * max(1.0, float(np.mean(g.pair_dist ** 2)))
+            target_scales.append(var if var > tol else 1.0)
+        else:
+            target_scales.append(1.0)
+
     best_val = float("inf")
     best_state = None
     epochs_since_improve = 0
@@ -796,7 +850,7 @@ def train_model(
             pred = model.alpha[s] + model.beta[s] * R[g.pair_i, g.pair_j]
 
             dist = torch.from_numpy(g.pair_dist)
-            mse = torch.mean((pred - dist) ** 2)
+            mse = torch.mean((pred - dist) ** 2) / target_scales[s]
 
             reg = l2_shared * torch.mean(shared_logits ** 2) + l2_species * torch.mean(
                 species_logits ** 2
@@ -811,8 +865,11 @@ def train_model(
                 edge_nbr_i = torch.from_numpy(g.edge_nbr_i)
                 edge_nbr_j = torch.from_numpy(g.edge_nbr_j)
                 combined_logits = shared_logits + species_logits
-                smooth_penalty = torch.mean(
-                    (combined_logits[edge_nbr_i] - combined_logits[edge_nbr_j]) ** 2
+                smooth_penalty = _edge_smoothing_penalty(
+                    combined_logits,
+                    edge_nbr_i,
+                    edge_nbr_j,
+                    second_order_smoothing=second_order_smoothing,
                 )
 
             loss = mse + reg + smooth_weight * smooth_penalty
@@ -823,7 +880,7 @@ def train_model(
                 val_count += 1
                 val_pred = model.alpha[s] + model.beta[s] * R[g.val_pair_i, g.val_pair_j]
                 val_dist = torch.from_numpy(g.val_pair_dist)
-                val_mse = torch.mean((val_pred - val_dist) ** 2)
+                val_mse = torch.mean((val_pred - val_dist) ** 2) / target_scales[s]
                 total_val = total_val + val_mse
 
         if has_val:
@@ -840,7 +897,7 @@ def train_model(
             if patience and epochs_since_improve >= patience:
                 if log_every:
                     print(
-                        f"early stop at epoch {epoch} val {val_loss:.6f} best {best_val:.6f}"
+                        f"early stop at epoch {epoch};  hold-out error {val_loss:.6f};  best model error {best_val:.6f}"
                     )
                 break
 
@@ -850,10 +907,10 @@ def train_model(
         if log_every and epoch % log_every == 0:
             if has_val:
                 print(
-                    f"epoch {epoch:4d} loss {total_loss.item():.6f} val {val_loss:.6f}"
+                    f"epoch {epoch:4d};  training error {total_loss.item():.6f};  hold-out error {val_loss:.6f}"
                 )
             else:
-                print(f"epoch {epoch:4d} loss {total_loss.item():.6f}")
+                print(f"epoch {epoch:4d};  training error {total_loss.item():.6f}")
 
     if restore_best and best_state is not None:
         model.load_state_dict(best_state)

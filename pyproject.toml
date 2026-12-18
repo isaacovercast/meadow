@@ -39,6 +39,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+explorer = ["streamlit>=1.32"]
 dev = [
   "mkdocs",
   "mkdocs-material",

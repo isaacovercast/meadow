@@ -313,6 +313,36 @@ def _fold_neighbors(edge_index: np.ndarray, fold_ids: np.ndarray, fold_id: int) 
     return neighbors
 
 
+def _recombine_graph_pairs(species_graphs: Sequence[SpeciesGraph]) -> list[SpeciesGraph]:
+    """Return graph copies with any existing validation pairs merged back into pair arrays."""
+    recombined = []
+    for graph in species_graphs:
+        pairs = [graph.pair_i, graph.pair_j, graph.pair_dist]
+        if (
+            graph.val_pair_i is not None
+            and graph.val_pair_j is not None
+            and graph.val_pair_dist is not None
+        ):
+            pairs = [
+                np.concatenate([train, val])
+                for train, val in zip(
+                    pairs, [graph.val_pair_i, graph.val_pair_j, graph.val_pair_dist]
+                )
+            ]
+        recombined.append(
+            replace(
+                graph,
+                pair_i=pairs[0].copy(),
+                pair_j=pairs[1].copy(),
+                pair_dist=pairs[2].copy(),
+                val_pair_i=None,
+                val_pair_j=None,
+                val_pair_dist=None,
+            )
+        )
+    return recombined
+
+
 def build_graph_cv_folds(
     species_graphs: Sequence[SpeciesGraph],
     n_folds: int = 5,
@@ -335,6 +365,7 @@ def build_graph_cv_folds(
         raise ValueError("n_folds must be at least 2.")
 
     template = _validate_shared_graph(species_graphs)
+    species_graphs = _recombine_graph_pairs(species_graphs)
     if min_supported_species is None:
         min_supported_species = min(2, len(species_graphs))
 
@@ -412,7 +443,14 @@ def build_graph_cv_folds(
         raise ValueError("Cross-validation partition collapsed to fewer than two usable folds.")
     supported_folds = sum(summary.num_supported_species > 0 for summary in summaries)
     if supported_folds < 2:
-        raise ValueError("Need at least two folds with usable validation support.")
+        raise ValueError(
+            f"Need at least two folds with usable validation support "
+            f"(got {supported_folds} of {len(summaries)} folds with "
+            f"min_train_pairs={min_train_pairs}, min_val_pairs={min_val_pairs}, "
+            f"min_train_nodes={min_train_nodes}, min_val_nodes={min_val_nodes}). "
+            f"Try reducing n_folds, lowering min_train_pairs/min_val_pairs/min_val_nodes, "
+            f"or using a finer mesh_spacing_km so samples map to more distinct nodes."
+        )
 
     return fold_ids, summaries
 
@@ -540,7 +578,7 @@ def choose_edge_smoothing_cv(
     patience: int = 100,
     min_delta: float = 1e-6,
     restore_best: bool = True,
-    seed: int = 0,
+    seed: int | None = None,
     show_progress: bool = True,
     outdir: str | Path | None = "edge_smoothing_cv",
 ) -> pd.DataFrame:
@@ -574,8 +612,12 @@ def choose_edge_smoothing_cv(
     if any(not 0. <= value <= 1. for value in values):
         raise ValueError("All smoothing_values must lie in [0, 1].")
 
+    # Training may already have split these graphs. Recombine all supplied
+    # pairs for CV folds and final refits without changing the caller's graphs.
+    full_graphs = _recombine_graph_pairs(species_graphs)
+
     fold_ids, fold_summaries = build_graph_cv_folds(
-        species_graphs, n_folds=n_folds, project_to=project_to,
+        full_graphs, n_folds=n_folds, project_to=project_to,
         coord_order=coord_order, coords_crs=coords_crs,
         min_train_pairs=min_train_pairs, min_val_pairs=min_val_pairs,
         min_train_nodes=min_train_nodes, min_val_nodes=min_val_nodes,
@@ -585,7 +627,7 @@ def choose_edge_smoothing_cv(
     folds = []
     for summary in fold_summaries:
         graphs = []
-        for graph in species_graphs:
+        for graph in full_graphs:
             stats = summary.species_stats[graph.name]
             if not stats.used_for_training:
                 continue
@@ -599,24 +641,24 @@ def choose_edge_smoothing_cv(
         if any(graph.val_pair_i is not None for graph in graphs):
             folds.append((summary.fold_id, graphs))
     if len(folds) < 2:
-        raise ValueError("Need at least two folds with usable validation species.")
+        raise ValueError(
+            f"Need at least two folds with usable validation species "
+            f"(got {len(folds)} of {len(fold_summaries)} folds with "
+            f"min_train_pairs={min_train_pairs}, min_val_pairs={min_val_pairs}, "
+            f"min_train_nodes={min_train_nodes}, min_val_nodes={min_val_nodes}). "
+            f"Try reducing n_folds, lowering min_train_pairs/min_val_pairs/min_val_nodes, "
+            f"or using a finer mesh_spacing_km so samples map to more distinct nodes."
+        )
 
     output = None if outdir is None else Path(outdir).expanduser()
     final_graphs = []
     if output is not None:
         for folder in ("shared", "multi"):
             (output / folder).mkdir(parents=True, exist_ok=True)
-        for graph in species_graphs:
-            # Training may already have split these graphs. Recombine the supplied
-            # pairs for the final fit without changing the caller's graph objects.
-            pairs = [graph.pair_i, graph.pair_j, graph.pair_dist]
-            if graph.val_pair_dist is not None:
-                pairs = [np.concatenate([train, val]) for train, val in zip(
-                    pairs, [graph.val_pair_i, graph.val_pair_j, graph.val_pair_dist])]
-            final_graphs.append(replace(
-                graph, pair_i=pairs[0].copy(), pair_j=pairs[1].copy(), pair_dist=pairs[2].copy(),
-                val_pair_i=None, val_pair_j=None, val_pair_dist=None,
-            ))
+        final_graphs = full_graphs
+
+    if seed is None:
+        seed = int(np.random.default_rng().integers(0, 2**31))
 
     training = dict(hidden_dim=hidden_dim, lr=lr, epochs=epochs, l2_shared=l2_shared,
                     l2_species=l2_species, log_every=log_every, val_fraction=0.,

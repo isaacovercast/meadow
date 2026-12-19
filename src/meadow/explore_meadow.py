@@ -730,8 +730,15 @@ def _evaluate_model_snapshot(model, graphs, epoch: int) -> dict:
             R, _, _ = model.resistance_matrix(
                 s, edge_index, edge_feat, g.num_nodes, edge_support_weight=support
             )
-            edge_res = model.edge_resistance(s, edge_feat)[0].reshape(-1).numpy()
-            if g.edge_support_weight is not None:
+            edge_res = (
+                model.edge_resistance(s, edge_feat, edge_support_weight=support)[0]
+                .reshape(-1)
+                .numpy()
+            )
+            if (
+                g.edge_support_weight is not None
+                and getattr(model, "support_mode", "neutral") == "zero"
+            ):
                 edge_res = edge_res / np.asarray(g.edge_support_weight).reshape(-1)
             values.append(edge_res)
 
@@ -794,18 +801,7 @@ def _plot_training_overview(
 
     use_raw = scale_mode == "raw"
     values = snapshot["values"]
-    if use_raw:
-        all_vals = np.concatenate([np.asarray(v, dtype=np.float64).reshape(-1) for v in values])
-        vmin, vmax = float(np.quantile(all_vals, 0.02)), float(np.quantile(all_vals, 0.98))
-        if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
-            vmin, vmax = float(np.min(all_vals)), float(np.max(all_vals) + 1e-6)
-        norm = Normalize(vmin=vmin, vmax=vmax)
-        cmap = "RdBu_r"
-        cbar_label = "Raw edge resistance (2nd–98th percentile)"
-    else:
-        norm = Normalize(vmin=-2.0, vmax=2.0)
-        cmap = "RdBu_r"
-        cbar_label = "log₂(edge resistance / map median); fixed scale; saturated beyond ±2"
+    cmap = "RdBu_r"
 
     xy = project_coords(graphs[0].node_coords, target_crs="EPSG:3857")
     segments = xy[graphs[0].edge_index]
@@ -826,10 +822,9 @@ def _plot_training_overview(
     ncols = min(5, n_panels)
     nrows = math.ceil(n_panels / ncols)
 
-    fig = Figure(figsize=(3.8 * ncols + 1.0, 3.8 * nrows + 0.9), constrained_layout=True)
+    fig = Figure(figsize=(3.8 * ncols, 3.8 * nrows + 0.9), constrained_layout=True)
     axes = np.atleast_1d(fig.subplots(nrows, ncols)).ravel()
 
-    collection = None
     for i, (ax, name, vals) in enumerate(zip(axes, names, values)):
         vals_1d = np.asarray(vals, dtype=np.float64).reshape(-1)
         ax.set_facecolor("#e4e5e8")
@@ -840,14 +835,23 @@ def _plot_training_overview(
         ax.add_collection(
             LineCollection(segments, colors="#a8a8a8", linewidths=1.1, alpha=0.25, zorder=1)
         )
-        collection = LineCollection(
-            segments, cmap=cmap, norm=norm, linewidths=0.9, alpha=0.88, zorder=2
-        )
         if use_raw:
-            collection.set_array(vals_1d)
+            plot_vals = vals_1d
+            vmin, vmax = float(np.quantile(plot_vals, 0.02)), float(np.quantile(plot_vals, 0.98))
+            if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+                vmin, vmax = float(np.min(plot_vals)), float(np.max(plot_vals) + 1e-6)
+            panel_norm = Normalize(vmin=vmin, vmax=vmax)
         else:
             med = max(float(np.median(vals_1d)), 1e-12)
-            collection.set_array(np.log2(np.maximum(vals_1d, 1e-12) / med))
+            plot_vals = np.log2(np.maximum(vals_1d, 1e-12) / med)
+            lim = float(np.quantile(np.abs(plot_vals), 0.98))
+            if not np.isfinite(lim) or lim <= 1e-6:
+                lim = max(float(np.max(np.abs(plot_vals))), 1e-6)
+            panel_norm = Normalize(vmin=-lim, vmax=lim)
+        collection = LineCollection(
+            segments, cmap=cmap, norm=panel_norm, linewidths=0.9, alpha=0.88, zorder=2
+        )
+        collection.set_array(plot_vals)
         ax.add_collection(collection)
         pts = np.concatenate(sites) if i == 0 else sites[i - 1]
         ax.scatter(pts[:, 0], pts[:, 1], s=5, c="#222222", alpha=0.55, zorder=3)
@@ -864,15 +868,6 @@ def _plot_training_overview(
 
     for ax in axes[n_panels:]:
         ax.set_visible(False)
-
-    if collection is not None:
-        fig.colorbar(
-            collection,
-            ax=axes[:n_panels].tolist(),
-            shrink=0.72,
-            pad=0.015,
-            label=cbar_label,
-        )
 
     title_parts = [
         f"Epoch {snapshot['epoch']}",
@@ -1419,7 +1414,7 @@ def main():
             seed = m_col4.number_input(
                 "seed", min_value=0, max_value=1_000_000, value=0, step=1
             )
-            m_col5, m_col6, m_col7 = st.columns(3)
+            m_col5, m_col6, m_col7, m_col8 = st.columns(4)
             val_fraction = m_col5.slider(
                 "val_fraction", min_value=0.0, max_value=0.5, value=0.2, step=0.05
             )
@@ -1429,6 +1424,12 @@ def main():
             second_order_smoothing = m_col7.checkbox(
                 "second_order_smoothing", value=False
             )
+            use_zero_support = m_col8.checkbox(
+                "support_mode = 'zero'",
+                value=False,
+                help="Unchecked uses support_mode='neutral'; checked uses support_mode='zero'.",
+            )
+            support_mode = "zero" if use_zero_support else "neutral"
 
         fit_data_signature = (
             species_key,
@@ -1488,6 +1489,7 @@ def main():
                         restore_best=False,
                         seed=int(seed),
                         report_validation=False,
+                        support_mode=support_mode,
                     )
                 snap0 = _evaluate_model_snapshot(init_model, fit_graphs, epoch=0)
                 st.session_state["fit_model"] = init_model
@@ -1544,6 +1546,7 @@ def main():
                 )
                 try:
                     model = st.session_state["fit_model"]
+                    model.support_mode = support_mode
                     fit_graphs = st.session_state["fit_graphs"]
                     with st.spinner(
                         f"Training Meadow model (epochs {current_ep + 1}–{current_ep + step} of {target_ep})..."

@@ -560,7 +560,7 @@ def _save_cv_figures(graphs, model, smoothing, outdir, project_to, coord_order, 
 def choose_edge_smoothing_cv(
     species_graphs: Sequence[SpeciesGraph],
     smoothing_values: Sequence[float] | None = None,
-    n_folds: int = 5,
+    n_folds: int = 3,
     project_to: str = "EPSG:3857",
     coord_order: str = "latlon",
     coords_crs: str = "EPSG:4326",
@@ -572,11 +572,11 @@ def choose_edge_smoothing_cv(
     hidden_dim: int = 16,
     lr: float = 2e-2,
     epochs: int = 1000,
-    l2_shared: float = 1e-4,
-    l2_species: float = 1e-4,
+    l2_shared: float = 1e-3,
+    l2_species: float = 5e-3,
     log_every: int = 0,
     patience: int = 100,
-    min_delta: float = 1e-6,
+    min_delta: float = 1e-3,
     restore_best: bool = True,
     seed: int | None = None,
     show_progress: bool = True,
@@ -585,7 +585,7 @@ def choose_edge_smoothing_cv(
 ) -> pd.DataFrame:
     """Evaluate a fixed smoothing grid on the original spatial CV folds.
 
-    None selects ten defaults: 0, .01, .025, .05, .075, .1, .15, .2, .3, .5.
+    None selects ten defaults: 0, .05, .1, .2, .3, .4, .5, .6, .7, .8.
     Each candidate uses the supplied training budget and early-stopping settings,
     with identical folds and initialization seeds across candidates.
 
@@ -606,7 +606,7 @@ def choose_edge_smoothing_cv(
     These full-data refits do not contribute to the CV scores. Repeated calls
     overwrite matching figure filenames. Set outdir=None to skip refits/figures.
     """
-    values = ([0., .01, .025, .05, .075, .1, .15, .2, .3, .5]
+    values = ([0., .05, .1, .2, .3, .4, .5, .6, .7, .8]
               if smoothing_values is None else [float(value) for value in smoothing_values])
     if not values:
         raise ValueError("smoothing_values is empty.")

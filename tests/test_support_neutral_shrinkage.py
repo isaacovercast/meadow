@@ -53,6 +53,28 @@ class TestSupportNeutralShrinkage(unittest.TestCase):
         # With uniform features, shrinking toward the baseline leaves effective resistance unchanged
         self.assertTrue(torch.allclose(R_shrunk, R_no_support, atol=1e-5))
 
+    def test_zero_support_mode_attenuates_conductance(self):
+        torch.manual_seed(1)
+        model = MultiSpeciesResistanceModel(
+            num_species=1, edge_feat_dim=2, hidden_dim=8, support_mode="zero"
+        )
+        edge_index = torch.tensor([[0, 1], [1, 2]], dtype=torch.long)
+        edge_feat = torch.zeros((2, 2), dtype=torch.float64)
+        support = torch.tensor([1.0, 0.01], dtype=torch.float64)
+
+        R_no_support, _, _ = model.resistance_matrix(0, edge_index, edge_feat, num_nodes=3)
+        R_zero, _, _ = model.resistance_matrix(
+            0, edge_index, edge_feat, num_nodes=3, edge_support_weight=support
+        )
+
+        # In zero mode, edge (1, 2) conductance is multiplied by 0.01 -> resistance ~100x larger
+        self.assertTrue(torch.allclose(R_zero[0, 1], R_no_support[0, 1], atol=1e-5))
+        self.assertTrue(torch.allclose(R_zero[1, 2], R_no_support[1, 2] * 100.0, rtol=1e-4))
+
+    def test_invalid_support_mode_raises(self):
+        with self.assertRaises(ValueError):
+            MultiSpeciesResistanceModel(num_species=1, edge_feat_dim=2, support_mode="invalid")
+
 
 if __name__ == "__main__":
     unittest.main()

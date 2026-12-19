@@ -738,7 +738,8 @@ def train_model(
     patience : int, optional
         Early-stopping patience in epochs.
     min_delta : float, optional
-        Minimum validation improvement to reset patience.
+        Minimum relative validation improvement to reset patience (e.g.,
+        `1e-3` requires at least a 0.1% drop below the best validation loss).
     restore_best : bool, optional
         Whether to restore the best evaluated validation parameters when
         training finishes, including when the epoch limit is reached.
@@ -895,7 +896,7 @@ def train_model(
 
         if has_val:
             val_loss = (total_val / max(1, val_count)).item()
-            if val_loss < best_val - min_delta:
+            if best_state is None or val_loss < best_val * (1.0 - min_delta):
                 best_val = val_loss
                 # Validation used the current forward pass, so checkpoint
                 # these weights before the optimizer changes them.

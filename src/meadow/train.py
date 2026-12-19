@@ -694,6 +694,7 @@ def train_model(
     seed: int | None = None,
     report_validation: bool = True,
     model: MultiSpeciesResistanceModel | None = None,
+    support_mode: str = "neutral",
 ) -> MultiSpeciesResistanceModel:
     """Train the multi-species resistance model on graph pair-distance targets.
 
@@ -755,6 +756,10 @@ def train_model(
         `hidden_dim` and split settings are ignored. Each call starts a fresh Adam
         optimizer and early-stopping counter. With validation and `restore_best=True`,
         the incoming weights are eligible as the best checkpoint.
+    support_mode : {"neutral", "zero"}, optional
+        How `edge_support_weight` is applied on newly created models:
+        `"neutral"` (default) shrinks unsupported edge logits toward the
+        supported baseline; `"zero"` attenuates conductance toward zero.
 
     Returns
     -------
@@ -773,7 +778,12 @@ def train_model(
 
     continuing = model is not None
     if model is None:
-        model = MultiSpeciesResistanceModel(num_species, edge_feat_dim, hidden_dim=hidden_dim)
+        model = MultiSpeciesResistanceModel(
+            num_species,
+            edge_feat_dim,
+            hidden_dim=hidden_dim,
+            support_mode=support_mode,
+        )
     else:
         if len(model.species) != num_species:
             raise ValueError("Supplied model must have the same number of species as the graphs.")

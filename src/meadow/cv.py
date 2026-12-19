@@ -581,6 +581,7 @@ def choose_edge_smoothing_cv(
     seed: int | None = None,
     show_progress: bool = True,
     outdir: str | Path | None = "edge_smoothing_cv",
+    support_mode: str = "neutral",
 ) -> pd.DataFrame:
     """Evaluate a fixed smoothing grid on the original spatial CV folds.
 
@@ -663,7 +664,7 @@ def choose_edge_smoothing_cv(
     training = dict(hidden_dim=hidden_dim, lr=lr, epochs=epochs, l2_shared=l2_shared,
                     l2_species=l2_species, log_every=log_every, val_fraction=0.,
                     patience=patience, min_delta=min_delta, restore_best=restore_best,
-                    report_validation=False)
+                    report_validation=False, support_mode=support_mode)
     rows = []
     total_runs = len(values) * (len(folds) + (output is not None))
     completed_runs = 0

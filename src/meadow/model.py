@@ -54,7 +54,13 @@ class EdgeMLP(nn.Module):
 class MultiSpeciesResistanceModel(nn.Module):
     """Shared-plus-species neural resistance model over graph edges."""
 
-    def __init__(self, num_species: int, edge_feat_dim: int, hidden_dim: int = 32):
+    def __init__(
+        self,
+        num_species: int,
+        edge_feat_dim: int,
+        hidden_dim: int = 32,
+        support_mode: str = "neutral",
+    ):
         """Initialize shared/species edge networks and calibration parameters.
 
         Parameters
@@ -65,8 +71,18 @@ class MultiSpeciesResistanceModel(nn.Module):
             Number of edge features per edge.
         hidden_dim : int, optional
             Hidden width for all edge MLPs.
+        support_mode : {"neutral", "zero"}, optional
+            How `edge_support_weight` is applied:
+            - `"neutral"` (default): shrink unsupported edge logits toward the
+              support-weighted baseline logit.
+            - `"zero"`: attenuate edge conductance toward zero (`conductance * w`).
         """
         super().__init__()
+        if support_mode not in ("neutral", "zero"):
+            raise ValueError(
+                f"support_mode must be 'neutral' or 'zero', got {support_mode!r}."
+            )
+        self.support_mode = support_mode
         self.shared = EdgeMLP(edge_feat_dim, hidden_dim)
         self.species = nn.ModuleList(
             [EdgeMLP(edge_feat_dim, hidden_dim) for _ in range(num_species)]
@@ -123,7 +139,7 @@ class MultiSpeciesResistanceModel(nn.Module):
         """
         shared, species = self.edge_logits(species_idx, edge_feat)
         combined = shared + species
-        if edge_support_weight is not None:
+        if edge_support_weight is not None and self.support_mode == "neutral":
             w = edge_support_weight.to(
                 device=edge_feat.device,
                 dtype=edge_feat.dtype,
@@ -168,6 +184,11 @@ class MultiSpeciesResistanceModel(nn.Module):
             edge_support_weight=edge_support_weight,
         )
         conductance = 1.0 / resistance
+        if edge_support_weight is not None and self.support_mode == "zero":
+            conductance = conductance * edge_support_weight.to(
+                device=edge_feat.device,
+                dtype=edge_feat.dtype,
+            )
 
         i = edge_index[:, 0]
         j = edge_index[:, 1]

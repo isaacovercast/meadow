@@ -582,6 +582,7 @@ def choose_edge_smoothing_cv(
     show_progress: bool = True,
     outdir: str | Path | None = "edge_smoothing_cv",
     support_mode: str = "neutral",
+    force: bool = False,
 ) -> pd.DataFrame:
     """Evaluate a fixed smoothing grid on the original spatial CV folds.
 
@@ -603,8 +604,10 @@ def choose_edge_smoothing_cv(
     existing validation pairs) for `epochs` epochs, with no validation holdout.
     Save shared/edge_smoothing_<value>.png and multi/edge_smoothing_<value>.png
     using the standard plotting helpers, with smoothing in each figure title.
-    These full-data refits do not contribute to the CV scores. Repeated calls
-    overwrite matching figure filenames. Set outdir=None to skip refits/figures.
+    These full-data refits do not contribute to the CV scores. If outdir
+    already exists, raises FileExistsError unless force=True (in which case
+    matching figure filenames are overwritten). Set outdir=None to skip
+    refits/figures.
     """
     values = ([0., .05, .1, .2, .3, .4, .5, .6, .7, .8]
               if smoothing_values is None else [float(value) for value in smoothing_values])
@@ -612,6 +615,13 @@ def choose_edge_smoothing_cv(
         raise ValueError("smoothing_values is empty.")
     if any(not 0. <= value <= 1. for value in values):
         raise ValueError("All smoothing_values must lie in [0, 1].")
+
+    output = None if outdir is None else Path(outdir).expanduser()
+    if output is not None and output.exists() and not force:
+        raise FileExistsError(
+            f"Output directory '{output}' already exists. "
+            "Set `outdir` explicitly to a new path or pass `force=True` to overwrite."
+        )
 
     # Training may already have split these graphs. Recombine all supplied
     # pairs for CV folds and final refits without changing the caller's graphs.
@@ -651,7 +661,6 @@ def choose_edge_smoothing_cv(
             f"or using a finer mesh_spacing_km so samples map to more distinct nodes."
         )
 
-    output = None if outdir is None else Path(outdir).expanduser()
     final_graphs = []
     if output is not None:
         for folder in ("shared", "multi"):

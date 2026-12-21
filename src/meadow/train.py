@@ -695,6 +695,7 @@ def train_model(
     report_validation: bool = True,
     model: MultiSpeciesResistanceModel | None = None,
     support_mode: str = "neutral",
+    resplit: bool = False,
 ) -> MultiSpeciesResistanceModel:
     """Train the multi-species resistance model on graph pair-distance targets.
 
@@ -761,6 +762,11 @@ def train_model(
         How `edge_support_weight` is applied on newly created models:
         `"neutral"` (default) shrinks unsupported edge logits toward the
         supported baseline; `"zero"` attenuates conductance toward zero.
+    resplit : bool, optional
+        If `True`, recombine any existing validation pairs (`val_pair_*`) back
+        into `pair_*` before applying `val_fraction` (so a fresh split is drawn,
+        or all pairs are used when `val_fraction=0`). Cannot be combined with
+        `model` (resumed training).
 
     Returns
     -------
@@ -778,6 +784,23 @@ def train_model(
     smooth_weight = (edge_smoothing / max(1e-6, 1.0 - edge_smoothing)) ** 2
 
     continuing = model is not None
+    if resplit and continuing:
+        raise ValueError(
+            "resplit=True cannot be used when continuing training with an existing model."
+        )
+    if resplit:
+        for g in species_graphs:
+            if (
+                g.val_pair_i is not None
+                and g.val_pair_j is not None
+                and g.val_pair_dist is not None
+            ):
+                g.pair_i = np.concatenate([g.pair_i, g.val_pair_i])
+                g.pair_j = np.concatenate([g.pair_j, g.val_pair_j])
+                g.pair_dist = np.concatenate([g.pair_dist, g.val_pair_dist])
+                g.val_pair_i = None
+                g.val_pair_j = None
+                g.val_pair_dist = None
     if model is None:
         model = MultiSpeciesResistanceModel(
             num_species,

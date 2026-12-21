@@ -16,6 +16,11 @@ from .graph import (
     project_coords,
     standardize_features,
 )
+from .inspection import (
+    permutation_importance,
+    plot_permutation_importance,
+    plot_species_permutation_importance,
+)
 from .io import list_species, load_species
 from .raster import (
     RasterStack,

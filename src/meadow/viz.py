@@ -478,6 +478,7 @@ def plot_multi_edge_resistance(
     linewidth: float = 0.8,
     map_padding: float = 0.1,
     resistance_scale: str = "raw",
+    clip_color_scale: bool = False,
 ):
     """Plot resistance edges for multiple species as facets or an overlay summary.
 
@@ -597,9 +598,25 @@ def plot_multi_edge_resistance(
         return values
 
     def _display_options(values):
+        vals = np.asarray(values, dtype=float).reshape(-1)
         if resistance_scale == "raw":
-            return dict(explore_kwargs=explore_kwargs)
-        limit = float(np.max(np.abs(values))) or 1.0
+            if not clip_color_scale:
+                return dict(explore_kwargs=explore_kwargs)
+            vmin, vmax = float(np.quantile(vals, 0.02)), float(np.quantile(vals, 0.98))
+            if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+                vmin, vmax = float(np.min(vals)), float(np.max(vals))
+                if vmax <= vmin:
+                    vmax = vmin + 1e-6
+            return dict(
+                norm=clr.Normalize(vmin=vmin, vmax=vmax),
+                explore_kwargs={"vmin": vmin, "vmax": vmax, **(explore_kwargs or {})},
+            )
+        if clip_color_scale:
+            limit = float(np.quantile(np.abs(vals), 0.98))
+            if not np.isfinite(limit) or limit <= 0.0:
+                limit = float(np.max(np.abs(vals))) or 1.0
+        else:
+            limit = float(np.max(np.abs(vals))) or 1.0
         # A symmetric range keeps the species median at the colormap midpoint,
         # including for uniform resistance. Interactive overrides still apply.
         return dict(
@@ -820,6 +837,7 @@ def plot_shared_resistance(
     linewidth: float = 0.8,
     map_padding: float = 0.1,
     resistance_scale: str = "raw",
+    clip_color_scale: bool = False,
 ):
     """Plot the shared cross-species resistance component as edges or a surface.
 
@@ -912,10 +930,24 @@ def plot_shared_resistance(
         if not np.all(np.isfinite(edge_resistance) & (edge_resistance > 0)):
             raise ValueError("log2_median requires finite, positive edge resistances.")
         edge_resistance = np.log2(edge_resistance / np.median(edge_resistance))
-        limit = float(np.max(np.abs(edge_resistance))) or 1.0
+        if clip_color_scale:
+            limit = float(np.quantile(np.abs(edge_resistance), 0.98))
+            if not np.isfinite(limit) or limit <= 0.0:
+                limit = float(np.max(np.abs(edge_resistance))) or 1.0
+        else:
+            limit = float(np.max(np.abs(edge_resistance))) or 1.0
         norm = clr.Normalize(vmin=-limit, vmax=limit)
         explore_kwargs = {"vmin": -limit, "vmax": limit, **(explore_kwargs or {})}
         value_label = "log2(resistance / median)"
+    elif clip_color_scale:
+        vmin = float(np.quantile(edge_resistance, 0.02))
+        vmax = float(np.quantile(edge_resistance, 0.98))
+        if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+            vmin, vmax = float(np.min(edge_resistance)), float(np.max(edge_resistance))
+            if vmax <= vmin:
+                vmax = vmin + 1e-6
+        norm = clr.Normalize(vmin=vmin, vmax=vmax)
+        explore_kwargs = {"vmin": vmin, "vmax": vmax, **(explore_kwargs or {})}
 
     edge_support = None
     if show_support_decay:

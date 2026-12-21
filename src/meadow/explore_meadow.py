@@ -1352,7 +1352,7 @@ def main():
             "Epochs (per run / continue)",
             min_value=1,
             max_value=20000,
-            value=200,
+            value=500,
             step=25,
         )
         update_every = p2.number_input(
@@ -1380,35 +1380,35 @@ def main():
             "min_delta",
             min_value=0.0,
             max_value=1.0,
-            value=1e-4,
-            step=1e-5,
+            value=1e-3,
+            step=1e-4,
             format="%.6f",
         )
         edge_smoothing = p6.slider(
             "edge_smoothing",
             min_value=0.0,
             max_value=1.0,
-            value=0.1,
+            value=0.0,
             step=0.01,
         )
 
         with st.expander("More train_model parameters"):
             m_col1, m_col2, m_col3, m_col4 = st.columns(4)
             hidden_dim = m_col1.number_input(
-                "hidden_dim", min_value=4, max_value=256, value=32, step=4
+                "hidden_dim", min_value=4, max_value=256, value=16, step=4
             )
             l2_shared = m_col2.number_input(
                 "l2_shared",
                 min_value=0.0,
                 max_value=1.0,
-                value=1e-4,
+                value=1e-3,
                 format="%.6f",
             )
             l2_species = m_col3.number_input(
                 "l2_species",
                 min_value=0.0,
                 max_value=1.0,
-                value=1e-4,
+                value=5e-3,
                 format="%.6f",
             )
             seed = m_col4.number_input(
@@ -1575,7 +1575,10 @@ def main():
                     early_stopped = False
                     if int(patience) > 0 and snap["val_mse"] is not None:
                         best_val = float(st.session_state.get("fit_best_val", float("inf")))
-                        if snap["val_mse"] < best_val - float(min_delta):
+                        if (
+                            best_val == float("inf")
+                            or snap["val_mse"] < best_val * (1.0 - float(min_delta))
+                        ):
                             st.session_state["fit_best_val"] = snap["val_mse"]
                             st.session_state["fit_epochs_since_improve"] = 0
                         else:
